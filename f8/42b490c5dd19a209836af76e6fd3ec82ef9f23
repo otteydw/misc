@@ -1,0 +1,66 @@
+ssh-socks-proxy/config.example.yaml
+  s_654d6926dfa236::t_aa16b83eca4670 1-8
+ssh-socks-proxy/proxy_app.py
+  s_654d6926dfa236::t_6e2270a48410ed 93-94
+  s_654d6926dfa236::t_b6a5cd11b2783a 200
+  s_654d6926dfa236::t_19c7e83e7951e3 73
+  s_654d6926dfa236::t_43ef231d64c3f7 201-203,207-209
+  s_654d6926dfa236::t_4aee7e6132e963 227
+  s_654d6926dfa236::t_7a889ee5660164 148
+  s_654d6926dfa236::t_1940b990d9f6f4 248
+  s_654d6926dfa236::t_641465b21a4d90 252-254,264-266
+  s_654d6926dfa236::t_517ee4cd0491a8 1
+  s_654d6926dfa236::t_ff6e2c16a9631a 228-230,241-243
+  s_654d6926dfa236::t_c74da0f76e59c9 249-251
+  s_654d6926dfa236::t_87884bd64618c1 64
+  s_654d6926dfa236::t_13e8f366483ef9 23-25,38-40
+  s_654d6926dfa236::t_45cc88ffcf0ba2 247
+  s_654d6926dfa236::t_c450eec25fd52a 22
+  s_654d6926dfa236::t_bbac9f7891c414 95
+  s_654d6926dfa236::t_83266ddb6682c3 246
+  s_654d6926dfa236::t_906a7705b21344 211-213,224-226
+  s_654d6926dfa236::t_18801d324b7b87 319
+  s_654d6926dfa236::t_34efa7be7f4e06 3-5,19-21
+  s_654d6926dfa236::t_38cb0e00b2fa4d 70
+  s_654d6926dfa236::t_71cf8d9184c215 268-270,315-317
+  s_654d6926dfa236::t_a2b414db1f4351 74-79
+  s_654d6926dfa236::t_2111f965efd531 53
+  s_654d6926dfa236::t_6ce839b08c3262 2,41-52,54-57,59-63,65-69,71-72,80-92,185-197,210,244-245,267,320
+  s_654d6926dfa236::t_f7170485075e48 96-98,145-147
+  s_654d6926dfa236::t_563bd4909c1f79 58
+  s_654d6926dfa236::t_21b400fdfcca15 321-323
+  s_654d6926dfa236::t_97d794bc1b2694 6-18,26-37,99-144,152-181,204-206,214-223,231-240,255-263,271-314,324-325
+  s_654d6926dfa236::t_6f94d1ed630e33 149-151,182-184
+  s_654d6926dfa236::t_a9a55cca002614 198-199
+  s_654d6926dfa236::t_8f6b1c5024cebd 318
+ssh-socks-proxy/launch.sh
+  s_654d6926dfa236::t_cb2cbc1b7e5d7d 1-17
+ssh-socks-proxy/.gitignore
+  s_654d6926dfa236::t_be8b74e67c1b4d 1-5
+ssh-socks-proxy/README.md
+  s_654d6926dfa236::t_6ccf614e26ed8a 1-42,44-112
+  s_654d6926dfa236::t_54487ae2ef4449 43
+ssh-socks-proxy/pyproject.toml
+  s_654d6926dfa236::t_b5f9df1129ab53 1-16
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.20",
+  "base_commit_sha": "f842b490c5dd19a209836af76e6fd3ec82ef9f23",
+  "prompts": {},
+  "humans": {
+    "h_16148b258796cf": {
+      "author": "Daniel W. Ottey <dan@bluefrogs.us>"
+    }
+  },
+  "sessions": {
+    "s_654d6926dfa236": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2665ee9c-5a56-43d2-bc24-0bdd14d9d777",
+        "model": "global.openai.gpt-5.6-luna"
+      },
+      "human_author": null
+    }
+  }
+}
