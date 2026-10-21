@@ -1,0 +1,8 @@
+ssh:
+  host: your-ssh-host       # SSH config alias or hostname
+  socks_port: 1080          # Local port for the SOCKS5 proxy
+  extra_args: []            # Optional extra SSH args, e.g. ["-v"]
+
+app:
+  check_interval: 30         # Seconds between automatic tunnel health checks
+  reconnect_on_drop: true    # Automatically reconnect if the tunnel drops
