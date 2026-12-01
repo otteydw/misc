@@ -1,0 +1,20 @@
+modem-logger/.gitignore
+  h_16148b258796cf 1-2
+modem-logger/README.md
+  h_16148b258796cf 1-71
+modem-logger/modem_logger.py
+  h_16148b258796cf 1-366
+modem-logger/run_modem_logger.sh
+  h_16148b258796cf 1-12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.20",
+  "base_commit_sha": "35277cf5e4e45692fd19bba14c2e1a48511ca536",
+  "prompts": {},
+  "humans": {
+    "h_16148b258796cf": {
+      "author": "Daniel W. Ottey <dan@bluefrogs.us>"
+    }
+  }
+}
