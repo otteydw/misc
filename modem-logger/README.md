@@ -13,11 +13,43 @@ dependencies automatically.
 
 [`run_modem_logger.sh`](run_modem_logger.sh) is preconfigured for a Netgear
 CM2050V: it unsets `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE`, defaults
-`MODEM_USERNAME=admin` (overridable via environment variable), passes
-`--model CM2050V`, and forwards any extra arguments to `uv run --script`:
+`MODEM_USERNAME=admin` (overridable via environment variable), reads
+`MODEM_PASSWORD` from your macOS login Keychain if not already set in the
+environment, passes `--model CM2050V`, and forwards any extra arguments to
+`uv run --script`:
 
 ```bash
-MODEM_PASSWORD='secret' ./run_modem_logger.sh -n 1
+./run_modem_logger.sh -n 1
+```
+
+## Storing the password in macOS Keychain & running via `launchd`
+
+[`manage_launchd.sh`](manage_launchd.sh) stores your modem password in your
+macOS login Keychain (never in the `.plist` file) and manages a per-user
+`launchd` LaunchAgent (`~/Library/LaunchAgents/com.otteydw.modem-logger.plist`).
+Because a LaunchAgent runs inside your logged-in user session, your login
+Keychain is already unlocked when macOS starts the agent on login/boot.
+
+Save your modem password to the Keychain (prompts securely without echoing):
+
+```bash
+./manage_launchd.sh set-password
+```
+
+Install and start the background logger (e.g., every 30 seconds; prompts to
+store the Keychain password if not already saved):
+
+```bash
+./manage_launchd.sh install -i 30
+```
+
+Check status, view logs, or uninstall/delete the Keychain entry:
+
+```bash
+./manage_launchd.sh status
+./manage_launchd.sh logs
+./manage_launchd.sh uninstall
+./manage_launchd.sh delete-password
 ```
 
 ## Direct `uv run` usage
