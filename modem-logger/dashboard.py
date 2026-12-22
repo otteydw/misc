@@ -111,14 +111,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .hidden { display: none; }
   .chart-box {
     position: relative;
-    height: 360px;
+    height: 380px;
     background: var(--panel-2);
     border: 1px solid var(--border);
     border-radius: 8px;
     padding: 10px;
-  }
-  .chart-box.compact {
-    height: 250px;
   }
   .tables {
     display: grid;
@@ -182,14 +179,19 @@ HTML_PAGE = r"""<!DOCTYPE html>
           <option value="ds_corrected">Downstream Corrected Errors</option>
           <option value="ds_uncorrected">Downstream Uncorrected Errors</option>
           <option value="us_power">Upstream Power (dBmV)</option>
+          <option value="icmp_latency">ICMP Latency (ms)</option>
+          <option value="tcp_latency">TCP Latency (ms)</option>
+          <option value="http_latency">HTTP Latency (ms)</option>
         </select>
 
-        <label for="channelSelect" class="meta">Channel:</label>
-        <select id="channelSelect">
-          <option value="__ALL__">All Channels</option>
-          <option value="__QAM__">QAM Channels Only</option>
-          <option value="__OFDM__">OFDM Channels Only</option>
-        </select>
+        <span id="channelControlWrap" class="control-group">
+          <label for="channelSelect" class="meta">Channel:</label>
+          <select id="channelSelect">
+            <option value="__ALL__">All Channels</option>
+            <option value="__QAM__">QAM Channels Only</option>
+            <option value="__OFDM__">OFDM Channels Only</option>
+          </select>
+        </span>
 
         <label for="yMinInput" class="meta">Y Min:</label>
         <input id="yMinInput" type="number" step="any" placeholder="auto" />
@@ -200,10 +202,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </div>
 
       <div class="control-group">
-        <label class="meta" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
-          <input id="showRebootsCb" type="checkbox" checked />
-          Reboot Lines
-        </label>
         <button id="toggleAllBtn" type="button">Toggle All Series</button>
         <button id="clearHistoryBtn" type="button">Clear Buffer</button>
       </div>
@@ -235,18 +233,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
     <div class="chart-box">
       <canvas id="tsChart"></canvas>
-    </div>
-  </section>
-
-  <section class="card">
-    <div class="controls" style="margin-bottom: 10px;">
-      <div>
-        <h2 style="margin:0; font-size:1rem;">Health &amp; Latency (ms)</h2>
-        <div class="meta" id="healthSummary">ICMP / TCP / HTTP latency over time</div>
-      </div>
-    </div>
-    <div class="chart-box compact">
-      <canvas id="latencyChart"></canvas>
     </div>
   </section>
 
@@ -300,98 +286,26 @@ HTML_PAGE = r"""<!DOCTYPE html>
   const HOUR_MS = 60 * 60 * 1000;
 
   const records = [];
-  let channelChart = null;
-  let latencyChart = null;
+  let chart = null;
   let allVisible = true;
   let renderTimer = null;
   let activeMinMs = null;
   let activeMaxMs = null;
-  let activeReboots = [];
 
   const METRIC_META = {
-    ds_power: { direction: "downstream", field: "power", label: "Power (dBmV)" },
-    ds_snr: { direction: "downstream", field: "snr", label: "SNR (dB)" },
-    ds_corrected: { direction: "downstream", field: "corrected", label: "Corrected Codewords" },
-    ds_uncorrected: { direction: "downstream", field: "uncorrected", label: "Uncorrected Codewords" },
-    us_power: { direction: "upstream", field: "power", label: "Upstream Power (dBmV)" }
+    ds_power: { kind: "channel", direction: "downstream", field: "power", label: "Power (dBmV)" },
+    ds_snr: { kind: "channel", direction: "downstream", field: "snr", label: "SNR (dB)" },
+    ds_corrected: { kind: "channel", direction: "downstream", field: "corrected", label: "Corrected Codewords" },
+    ds_uncorrected: { kind: "channel", direction: "downstream", field: "uncorrected", label: "Uncorrected Codewords" },
+    us_power: { kind: "channel", direction: "upstream", field: "power", label: "Upstream Power (dBmV)" },
+    icmp_latency: { kind: "health", field: "icmp_latency_ms", label: "ICMP Latency (ms)", color: "#38bdf8" },
+    tcp_latency: { kind: "health", field: "tcp_latency_ms", label: "TCP Latency (ms)", color: "#a78bfa" },
+    http_latency: { kind: "health", field: "http_latency_ms", label: "HTTP Latency (ms)", color: "#fbbf24" }
   };
 
   function getSystemInfo(rec) {
-    return rec?.modem_data?.system_info || rec?.system_info || {};
+    return rec?.system_info || rec?.modem_data?.system_info || {};
   }
-
-  function parseUptimeSeconds(uptimeStr) {
-    if (typeof uptimeStr !== "string") return null;
-    const m = uptimeStr.match(/(\d+)\s+days?\s+(\d+)h:(\d+)m:(\d+)s/i);
-    if (!m) return null;
-    const days = Number(m[1]);
-    const hours = Number(m[2]);
-    const mins = Number(m[3]);
-    const secs = Number(m[4]);
-    return (((days * 24 + hours) * 60) + mins) * 60 + secs;
-  }
-
-  function detectReboots(sourceRecords) {
-    const show = document.getElementById("showRebootsCb").checked;
-    if (!show) return [];
-
-    const markers = [];
-    let prevUpSec = null;
-    let prevUptimeStr = null;
-
-    for (const rec of sourceRecords) {
-      if (typeof rec._ms !== "number" || Number.isNaN(rec._ms)) continue;
-      const upSec = rec._uptimeSec;
-      const upStr = rec._uptimeStr;
-
-      if (typeof upSec === "number" && !Number.isNaN(upSec)) {
-        if (prevUpSec !== null && upSec < prevUpSec) {
-          markers.push({
-            x: rec._ms,
-            rawTs: rec.recorded_at,
-            fromUptime: prevUptimeStr,
-            toUptime: upStr
-          });
-        }
-        prevUpSec = upSec;
-        prevUptimeStr = upStr;
-      }
-    }
-    return markers;
-  }
-
-  const rebootMarkerPlugin = {
-    id: "rebootMarkerPlugin",
-    afterDatasetsDraw(chart) {
-      if (!activeReboots.length) return;
-      const xScale = chart.scales.x;
-      const yScale = chart.scales.y;
-      if (!xScale || !yScale) return;
-
-      const ctx = chart.ctx;
-      ctx.save();
-      ctx.strokeStyle = "rgba(248, 113, 113, 0.95)";
-      ctx.fillStyle = "#fca5a5";
-      ctx.lineWidth = 2;
-      ctx.setLineDash([6, 4]);
-      ctx.font = "bold 11px ui-sans-serif, system-ui, sans-serif";
-
-      for (const rb of activeReboots) {
-        const px = xScale.getPixelForValue(rb.x);
-        if (px < chart.chartArea.left || px > chart.chartArea.right) continue;
-
-        ctx.beginPath();
-        ctx.moveTo(px, chart.chartArea.top);
-        ctx.lineTo(px, chart.chartArea.bottom);
-        ctx.stroke();
-
-        ctx.setLineDash([]);
-        ctx.fillText("Reboot", px + 5, chart.chartArea.top + 14);
-        ctx.setLineDash([6, 4]);
-      }
-      ctx.restore();
-    }
-  };
 
   function toLocalInputValue(ms) {
     const d = new Date(ms);
@@ -537,6 +451,14 @@ HTML_PAGE = r"""<!DOCTYPE html>
   function syncChannelDropdown(sourceRecords) {
     const metricKey = document.getElementById("metricSelect").value;
     const meta = METRIC_META[metricKey];
+    const channelWrap = document.getElementById("channelControlWrap");
+
+    if (meta.kind !== "channel") {
+      channelWrap.classList.add("hidden");
+      return;
+    }
+    channelWrap.classList.remove("hidden");
+
     const select = document.getElementById("channelSelect");
     const prevValue = select.value;
 
@@ -570,8 +492,121 @@ HTML_PAGE = r"""<!DOCTYPE html>
     }
   }
 
-  function buildTimeScaleOptions(yLabel, minMs, maxMs, showLegend, { yMin = undefined, yMax = undefined, suggestedMax = undefined } = {}) {
-    return {
+  function buildChartDatasets(filteredRecords) {
+    const metricKey = document.getElementById("metricSelect").value;
+    const meta = METRIC_META[metricKey];
+
+    if (meta.kind === "health") {
+      const points = [];
+      let nonNullCount = 0;
+      let prevMs = null;
+
+      for (const rec of filteredRecords) {
+        const ms = rec._ms;
+        if (typeof ms !== "number" || Number.isNaN(ms)) continue;
+
+        if (prevMs !== null && (ms - prevMs) > GAP_THRESHOLD_MS) {
+          points.push({ x: prevMs + 1, y: null, rawTs: null });
+        }
+
+        const val = rec.health_info ? rec.health_info[meta.field] : null;
+        const numVal = (typeof val === "number" && Number.isFinite(val)) ? val : null;
+        if (numVal !== null) nonNullCount++;
+
+        points.push({
+          x: ms,
+          y: numVal,
+          rawTs: rec.recorded_at
+        });
+        prevMs = ms;
+      }
+
+      return {
+        datasets: [{
+          label: meta.label,
+          data: points,
+          borderColor: meta.color,
+          backgroundColor: meta.color,
+          borderWidth: 2,
+          pointRadius: nonNullCount <= 3 ? 4 : (filteredRecords.length > 80 ? 0 : 2.5),
+          pointHoverRadius: 5,
+          spanGaps: false,
+          tension: 0.15
+        }],
+        yLabel: meta.label,
+        showLegend: false
+      };
+    }
+
+    const channelFilter = document.getElementById("channelSelect").value;
+    const descriptors = new Map();
+    for (const rec of filteredRecords) {
+      const list = (rec.modem_data && rec.modem_data[meta.direction]) || [];
+      for (const ch of list) {
+        const key = channelKey(ch, meta.direction);
+        const ctype = (ch.channel_type || "").toLowerCase();
+        if (channelFilter === "__QAM__" && ctype !== "qam") continue;
+        if (channelFilter === "__OFDM__" && !ctype.includes("ofdm")) continue;
+        if (!channelFilter.startsWith("__") && key !== channelFilter) continue;
+
+        if (!descriptors.has(key)) {
+          descriptors.set(key, key);
+        }
+      }
+    }
+
+    const keys = [...descriptors.keys()];
+    const datasets = keys.map((key, idx) => {
+      const color = hslColor(idx, keys.length);
+      const points = [];
+      let prevMs = null;
+
+      for (const rec of filteredRecords) {
+        const ms = rec._ms;
+        if (typeof ms !== "number" || Number.isNaN(ms)) continue;
+
+        if (prevMs !== null && (ms - prevMs) > GAP_THRESHOLD_MS) {
+          points.push({ x: prevMs + 1, y: null, rawTs: null });
+        }
+
+        const list = (rec.modem_data && rec.modem_data[meta.direction]) || [];
+        const match = list.find(ch => channelKey(ch, meta.direction) === key);
+        const val = match ? match[meta.field] : null;
+
+        points.push({
+          x: ms,
+          y: (typeof val === "number" && Number.isFinite(val)) ? val : null,
+          rawTs: rec.recorded_at
+        });
+        prevMs = ms;
+      }
+
+      return {
+        label: key,
+        data: points,
+        borderColor: color,
+        backgroundColor: color,
+        borderWidth: keys.length > 12 ? 1.5 : 2,
+        pointRadius: filteredRecords.length > 60 ? 0 : 2.5,
+        pointHoverRadius: 4,
+        spanGaps: false,
+        tension: 0.15
+      };
+    });
+
+    return { datasets, yLabel: meta.label, showLegend: true };
+  }
+
+  function updateChart(filteredRecords) {
+    const { minMs, maxMs } = computeAxisBounds(filteredRecords);
+    const { yMin, yMax } = getCustomYBounds();
+    activeMinMs = minMs ?? null;
+    activeMaxMs = maxMs ?? null;
+
+    const { datasets, yLabel, showLegend } = buildChartDatasets(filteredRecords);
+    const ctx = document.getElementById("tsChart").getContext("2d");
+
+    const options = {
       responsive: true,
       maintainAspectRatio: false,
       animation: false,
@@ -636,185 +671,24 @@ HTML_PAGE = r"""<!DOCTYPE html>
         y: {
           min: yMin,
           max: yMax,
-          suggestedMax,
           title: { display: true, text: yLabel, color: "#94a3b8" },
           ticks: { color: "#94a3b8" },
           grid: { color: "rgba(148, 163, 184, 0.12)" }
         }
       }
     };
-  }
 
-  function buildChannelChartData(filteredRecords) {
-    const metricKey = document.getElementById("metricSelect").value;
-    const channelFilter = document.getElementById("channelSelect").value;
-    const meta = METRIC_META[metricKey];
-
-    const descriptors = new Map();
-    for (const rec of filteredRecords) {
-      const list = (rec.modem_data && rec.modem_data[meta.direction]) || [];
-      for (const ch of list) {
-        const key = channelKey(ch, meta.direction);
-        const ctype = (ch.channel_type || "").toLowerCase();
-        if (channelFilter === "__QAM__" && ctype !== "qam") continue;
-        if (channelFilter === "__OFDM__" && !ctype.includes("ofdm")) continue;
-        if (!channelFilter.startsWith("__") && key !== channelFilter) continue;
-
-        if (!descriptors.has(key)) {
-          descriptors.set(key, key);
-        }
-      }
-    }
-
-    const keys = [...descriptors.keys()];
-    const datasets = keys.map((key, idx) => {
-      const color = hslColor(idx, keys.length);
-      const points = [];
-      let prevMs = null;
-
-      for (const rec of filteredRecords) {
-        const ms = rec._ms;
-        if (typeof ms !== "number" || Number.isNaN(ms)) continue;
-
-        if (prevMs !== null && (ms - prevMs) > GAP_THRESHOLD_MS) {
-          points.push({ x: prevMs + 1, y: null, rawTs: null });
-        }
-
-        const list = (rec.modem_data && rec.modem_data[meta.direction]) || [];
-        const match = list.find(ch => channelKey(ch, meta.direction) === key);
-        const val = match ? match[meta.field] : null;
-
-        points.push({
-          x: ms,
-          y: (typeof val === "number" && Number.isFinite(val)) ? val : null,
-          rawTs: rec.recorded_at
-        });
-        prevMs = ms;
-      }
-
-      return {
-        label: key,
-        data: points,
-        borderColor: color,
-        backgroundColor: color,
-        borderWidth: keys.length > 12 ? 1.5 : 2,
-        pointRadius: filteredRecords.length > 60 ? 0 : 2.5,
-        pointHoverRadius: 4,
-        spanGaps: false,
-        tension: 0.15
-      };
-    });
-
-    return { datasets, yLabel: meta.label };
-  }
-
-  function buildLatencyChartData(filteredRecords) {
-    const seriesSpec = [
-      { field: "icmp_latency_ms", label: "ICMP (ms)", color: "#38bdf8" },
-      { field: "tcp_latency_ms", label: "TCP (ms)", color: "#a78bfa" },
-      { field: "http_latency_ms", label: "HTTP (ms)", color: "#fbbf24" }
-    ];
-
-    let nonNullCount = 0;
-    const datasets = seriesSpec.map(spec => {
-      const points = [];
-      let seriesNonNull = 0;
-      let prevMs = null;
-
-      for (const rec of filteredRecords) {
-        const ms = rec._ms;
-        if (typeof ms !== "number" || Number.isNaN(ms)) continue;
-
-        if (prevMs !== null && (ms - prevMs) > GAP_THRESHOLD_MS) {
-          points.push({ x: prevMs + 1, y: null, rawTs: null });
-        }
-
-        const val = rec.health_info ? rec.health_info[spec.field] : null;
-        const numVal = (typeof val === "number" && Number.isFinite(val)) ? val : null;
-        if (numVal !== null) {
-          nonNullCount++;
-          seriesNonNull++;
-        }
-
-        points.push({
-          x: ms,
-          y: numVal,
-          rawTs: rec.recorded_at
-        });
-        prevMs = ms;
-      }
-
-      return {
-        label: spec.label,
-        data: points,
-        borderColor: spec.color,
-        backgroundColor: spec.color,
-        borderWidth: 2,
-        pointRadius: seriesNonNull <= 3 ? 4 : (filteredRecords.length > 80 ? 0 : 2.5),
-        pointHoverRadius: 5,
-        spanGaps: false,
-        tension: 0.15
-      };
-    });
-
-    return { datasets, nonNullCount };
-  }
-
-  function updateCharts(filteredRecords) {
-    const { minMs, maxMs } = computeAxisBounds(filteredRecords);
-    const { yMin, yMax } = getCustomYBounds();
-    activeMinMs = minMs ?? null;
-    activeMaxMs = maxMs ?? null;
-    activeReboots = detectReboots(records);
-
-    const { datasets, yLabel } = buildChannelChartData(filteredRecords);
-    const chCtx = document.getElementById("tsChart").getContext("2d");
-    const chOptions = buildTimeScaleOptions(yLabel, minMs, maxMs, true, { yMin, yMax });
-
-    if (!channelChart && typeof Chart !== "undefined") {
-      channelChart = new Chart(chCtx, {
+    if (!chart && typeof Chart !== "undefined") {
+      chart = new Chart(ctx, {
         type: "line",
         data: { datasets },
-        options: chOptions,
-        plugins: [rebootMarkerPlugin]
+        options
       });
-    } else if (channelChart) {
-      channelChart.data.datasets = datasets;
-      channelChart.options = chOptions;
-      channelChart.update("none");
+    } else if (chart) {
+      chart.data.datasets = datasets;
+      chart.options = options;
+      chart.update("none");
     }
-
-    const { datasets: latDatasets, nonNullCount } = buildLatencyChartData(filteredRecords);
-    const latCtx = document.getElementById("latencyChart").getContext("2d");
-    const latOptions = buildTimeScaleOptions(
-      "Latency (ms)",
-      minMs,
-      maxMs,
-      true,
-      { yMin: 0, suggestedMax: nonNullCount === 0 ? 50 : undefined }
-    );
-
-    if (!latencyChart && typeof Chart !== "undefined") {
-      latencyChart = new Chart(latCtx, {
-        type: "line",
-        data: { datasets: latDatasets },
-        options: latOptions,
-        plugins: [rebootMarkerPlugin]
-      });
-    } else if (latencyChart) {
-      latencyChart.data.datasets = latDatasets;
-      latencyChart.options = latOptions;
-      latencyChart.update("none");
-    }
-
-    const latest = filteredRecords.length ? filteredRecords[filteredRecords.length - 1] : null;
-    const h = latest?.health_info || {};
-    const rbDetail = activeReboots.length
-      ? ` | Reboots (${activeReboots.length}): ${activeReboots.map(r => `${new Date(r.x).toLocaleTimeString()} (${r.fromUptime} -> ${r.toUptime})`).join(", ")}`
-      : " | Reboots: 0";
-    const nullNote = nonNullCount === 0 ? " | All latency values in current window are null" : ` | ${nonNullCount} latency points`;
-    document.getElementById("healthSummary").textContent =
-      `Status: ${h.health_status || "—"} | ICMP: ${fmtNum(h.icmp_latency_ms, 1)} ms | TCP: ${fmtNum(h.tcp_latency_ms, 1)} ms | HTTP: ${fmtNum(h.http_latency_ms, 1)} ms${rbDetail}${nullNote}`;
   }
 
   function renderLatestSummary(record, filteredCount) {
@@ -898,7 +772,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     const filtered = getFilteredRecords();
     updateRangeUI(filtered);
     syncChannelDropdown(filtered.length ? filtered : records);
-    updateCharts(filtered);
+    updateChart(filtered);
     const latest = filtered.length ? filtered[filtered.length - 1] : (records.length ? records[records.length - 1] : null);
     if (latest) {
       renderLatestSummary(latest, filtered.length);
@@ -914,9 +788,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   function appendParsedRecord(record) {
     record._ms = Date.parse(record.recorded_at || "");
-    const sys = getSystemInfo(record);
-    record._uptimeStr = sys.system_uptime || null;
-    record._uptimeSec = parseUptimeSeconds(record._uptimeStr);
     records.push(record);
     if (records.length > MAX_SAMPLES) {
       records.shift();
@@ -925,21 +796,18 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   document.getElementById("metricSelect").addEventListener("change", refreshView);
   document.getElementById("channelSelect").addEventListener("change", () => {
-    updateCharts(getFilteredRecords());
+    updateChart(getFilteredRecords());
   });
   document.getElementById("yMinInput").addEventListener("input", () => {
-    updateCharts(getFilteredRecords());
+    updateChart(getFilteredRecords());
   });
   document.getElementById("yMaxInput").addEventListener("input", () => {
-    updateCharts(getFilteredRecords());
+    updateChart(getFilteredRecords());
   });
   document.getElementById("clearYBtn").addEventListener("click", () => {
     document.getElementById("yMinInput").value = "";
     document.getElementById("yMaxInput").value = "";
-    updateCharts(getFilteredRecords());
-  });
-  document.getElementById("showRebootsCb").addEventListener("change", () => {
-    updateCharts(getFilteredRecords());
+    updateChart(getFilteredRecords());
   });
 
   document.getElementById("rangeModeSelect").addEventListener("change", () => {
@@ -967,12 +835,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
   });
 
   document.getElementById("toggleAllBtn").addEventListener("click", () => {
-    if (!channelChart) return;
+    if (!chart) return;
     allVisible = !allVisible;
-    channelChart.data.datasets.forEach((ds, i) => {
-      channelChart.setDatasetVisibility(i, allVisible);
+    chart.data.datasets.forEach((ds, i) => {
+      chart.setDatasetVisibility(i, allVisible);
     });
-    channelChart.update();
+    chart.update();
   });
 
   document.getElementById("clearHistoryBtn").addEventListener("click", () => {
