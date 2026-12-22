@@ -1,3 +1,5 @@
+"""Live web dashboard with time-series charts for DOCSIS JSONL modem logs."""
+
 import argparse
 import http.server
 import json
@@ -390,7 +392,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
     const d = new Date(ms);
     if (Number.isNaN(d.getTime())) return "";
     const pad = (n) => String(n).padStart(2, "0");
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    const datePart = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const timePart = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    return `${datePart}T${timePart}`;
   }
 
   function formatClockLabel(ms, includeSeconds = false) {
@@ -787,7 +791,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
     document.getElementById("title").textContent =
       `${record.manufacturer || ""} ${record.model || "Modem"} — Live Telemetry`;
     document.getElementById("subtitle").innerHTML =
-      `Sample: ${record.recorded_at || ""} | Modem Clock: ${sys.current_time || "—"} | <span id="sampleCount">${filteredCount}</span> matching samples`;
+      `Sample: ${record.recorded_at || ""} | Modem Clock: ${sys.current_time || "—"} | ` +
+      `<span id="sampleCount">${filteredCount}</span> matching samples`;
 
     const badge = document.getElementById("statusBadge");
     const online = record.connection_status === "online" && record.docsis_status === "Operational";
@@ -821,7 +826,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </div>
       <div class="card" style="margin-bottom:0;">
         <div class="label">Codeword Errors</div>
-        <div class="value ${(sys.total_uncorrected || 0) > 0 ? "bad" : "ok"}">${sys.total_corrected ?? 0} / ${sys.total_uncorrected ?? 0}</div>
+        <div class="value ${(sys.total_uncorrected || 0) > 0 ? "bad" : "ok"}">
+          ${sys.total_corrected ?? 0} / ${sys.total_uncorrected ?? 0}
+        </div>
         <div class="sub">US Pwr: ${usPwrSt ? `${fmtNum(usPwrSt.min)}–${fmtNum(usPwrSt.max)} dBmV` : "—"}</div>
       </div>
     `;
@@ -859,7 +866,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
     updateChart(filtered);
     updateRangeUI(filtered);
     syncChannelDropdown(filtered.length ? filtered : records);
-    const latest = filtered.length ? filtered[filtered.length - 1] : (records.length ? records[records.length - 1] : null);
+    const latest = filtered.length
+      ? filtered[filtered.length - 1]
+      : (records.length ? records[records.length - 1] : null);
     if (latest) {
       renderLatestSummary(latest, filtered.length);
     } else {
@@ -970,11 +979,16 @@ HTML_PAGE = r"""<!DOCTYPE html>
 </script>
 </body>
 </html>
-""".replace("__MAX_SAMPLES__", str(DEFAULT_HISTORY))
+""".replace(
+    "__MAX_SAMPLES__", str(DEFAULT_HISTORY)
+)
 
 
 class LogTailer:
+    """Tails a JSONL log file and broadcasts new records to SSE clients."""
+
     def __init__(self, filepath: str, history_limit: int = DEFAULT_HISTORY):
+        """Initialize the tailer with a log file path and history buffer limit."""
         self.filepath = filepath
         self.history_limit = history_limit
         self.lock = threading.Lock()
@@ -1009,6 +1023,7 @@ class LogTailer:
                 client["live"].append(raw_json)
 
     def register_client(self) -> dict:
+        """Register a new SSE client and snapshot the buffered history."""
         with self.lock:
             client = {
                 "init": list(self.recent_lines),
@@ -1018,11 +1033,13 @@ class LogTailer:
             return client
 
     def unregister_client(self, client: dict):
+        """Remove an SSE client from active broadcasts."""
         with self.lock:
             if client in self.clients:
                 self.clients.remove(client)
 
     def watch(self):
+        """Poll the log file for new JSONL lines and broadcast them."""
         offset = self._read_initial()
         while not self._stop.is_set():
             try:
@@ -1061,10 +1078,13 @@ class LogTailer:
             time.sleep(0.5)
 
     def stop(self):
+        """Signal the file-watching loop to stop."""
         self._stop.set()
 
 
 def make_handler(tailer: LogTailer):
+    """Create an HTTP request handler bound to the given LogTailer."""
+
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             path = urlparse(self.path).path
@@ -1118,10 +1138,13 @@ def make_handler(tailer: LogTailer):
 
 
 class ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    """Multi-threaded HTTP server for handling concurrent SSE streams."""
+
     daemon_threads = True
 
 
 def main():
+    """Parse CLI arguments and run the live dashboard HTTP server."""
     parser = argparse.ArgumentParser(description="Live web dashboard with time-series charts for DOCSIS JSONL logs.")
     parser.add_argument("logfile", help="Path to the .jsonl file being appended to")
     parser.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
