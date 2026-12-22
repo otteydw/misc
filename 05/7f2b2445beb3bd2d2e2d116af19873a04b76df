@@ -1,0 +1,14 @@
+modem-logger/dashboard.py
+  h_16148b258796cf 319-322,339-340,345,347-348,352-353,356-357,373,375-377,389-390,812-814,817,821,917-919
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "057f2b2445beb3bd2d2e2d116af19873a04b76df",
+  "prompts": {},
+  "humans": {
+    "h_16148b258796cf": {
+      "author": "Daniel W. Ottey <dan@bluefrogs.us>"
+    }
+  }
+}
