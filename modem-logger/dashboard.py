@@ -7,6 +7,8 @@ import threading
 import time
 from urllib.parse import urlparse
 
+DEFAULT_HISTORY = 6000
+
 HTML_PAGE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -202,6 +204,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </div>
 
       <div class="control-group">
+        <label class="meta" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+          <input id="showRebootsCb" type="checkbox" checked />
+          Reboot Lines
+        </label>
         <button id="toggleAllBtn" type="button">Toggle All Series</button>
         <button id="clearHistoryBtn" type="button">Clear Buffer</button>
       </div>
@@ -279,7 +285,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   </section>
 
 <script>
-  const MAX_SAMPLES = 2000;
+  const MAX_SAMPLES = __MAX_SAMPLES__;
   const GAP_THRESHOLD_MS = 2 * 60 * 1000;
   const FIVE_MIN_MS = 5 * 60 * 1000;
   const FIFTEEN_MIN_MS = 15 * 60 * 1000;
@@ -291,6 +297,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   let renderTimer = null;
   let activeMinMs = null;
   let activeMaxMs = null;
+  let activeReboots = [];
 
   const METRIC_META = {
     ds_power: { kind: "channel", direction: "downstream", field: "power", label: "Power (dBmV)" },
@@ -304,8 +311,80 @@ HTML_PAGE = r"""<!DOCTYPE html>
   };
 
   function getSystemInfo(rec) {
-    return rec?.system_info || rec?.modem_data?.system_info || {};
+    return rec?.modem_data?.system_info || rec?.system_info || {};
   }
+
+  function parseUptimeSeconds(uptimeStr) {
+    if (typeof uptimeStr !== "string") return null;
+    const m = uptimeStr.match(/(\d+)\s+days?\s+(\d+)h:(\d+)m:(\d+)s/i);
+    if (!m) return null;
+    const days = Number(m[1]);
+    const hours = Number(m[2]);
+    const mins = Number(m[3]);
+    const secs = Number(m[4]);
+    return (((days * 24 + hours) * 60) + mins) * 60 + secs;
+  }
+
+  function detectReboots(sourceRecords) {
+    if (!document.getElementById("showRebootsCb").checked) return [];
+
+    const markers = [];
+    let prevUpSec = null;
+    let prevUptimeStr = null;
+
+    for (const rec of sourceRecords) {
+      if (typeof rec._ms !== "number" || Number.isNaN(rec._ms)) continue;
+      const upSec = rec._uptimeSec;
+      const upStr = rec._uptimeStr;
+
+      if (typeof upSec === "number" && !Number.isNaN(upSec)) {
+        if (prevUpSec !== null && upSec < prevUpSec) {
+          markers.push({
+            x: rec._ms,
+            rawTs: rec.recorded_at,
+            fromUptime: prevUptimeStr,
+            toUptime: upStr
+          });
+        }
+        prevUpSec = upSec;
+        prevUptimeStr = upStr;
+      }
+    }
+    return markers;
+  }
+
+  const rebootMarkerPlugin = {
+    id: "rebootMarkerPlugin",
+    afterDatasetsDraw(chart) {
+      if (!activeReboots.length) return;
+      const xScale = chart.scales.x;
+      const yScale = chart.scales.y;
+      if (!xScale || !yScale) return;
+
+      const ctx = chart.ctx;
+      ctx.save();
+      ctx.strokeStyle = "rgba(248, 113, 113, 0.9)";
+      ctx.fillStyle = "#fca5a5";
+      ctx.lineWidth = 1.75;
+      ctx.setLineDash([6, 4]);
+      ctx.font = "bold 11px ui-sans-serif, system-ui, sans-serif";
+
+      for (const rb of activeReboots) {
+        const px = xScale.getPixelForValue(rb.x);
+        if (px < chart.chartArea.left || px > chart.chartArea.right) continue;
+
+        ctx.beginPath();
+        ctx.moveTo(px, chart.chartArea.top);
+        ctx.lineTo(px, chart.chartArea.bottom);
+        ctx.stroke();
+
+        ctx.setLineDash([]);
+        ctx.fillText("Reboot", px + 5, chart.chartArea.top + 14);
+        ctx.setLineDash([6, 4]);
+      }
+      ctx.restore();
+    }
+  };
 
   function toLocalInputValue(ms) {
     const d = new Date(ms);
@@ -399,15 +478,19 @@ HTML_PAGE = r"""<!DOCTYPE html>
     fromWrap.classList.toggle("hidden", mode === "all");
     toWrap.classList.toggle("hidden", mode !== "between");
 
+    const rbSuffix = activeReboots.length
+      ? ` · ${activeReboots.length} reboot${activeReboots.length === 1 ? "" : "s"}`
+      : "";
+
     if (mode === "all") {
-      summary.textContent = `Showing all ${filtered.length} buffered samples`;
+      summary.textContent = `Showing all ${filtered.length} buffered samples${rbSuffix}`;
     } else if (mode === "after") {
       const lbl = fromMs !== null ? new Date(fromMs).toLocaleString() : "(not set)";
-      summary.textContent = `Live after ${lbl} (${filtered.length} samples in window)`;
+      summary.textContent = `Live after ${lbl} (${filtered.length} samples in window)${rbSuffix}`;
     } else {
       const fLbl = fromMs !== null ? new Date(fromMs).toLocaleString() : "(start)";
       const tLbl = toMs !== null ? new Date(toMs).toLocaleString() : "(end)";
-      summary.textContent = `Window ${fLbl} -> ${tLbl} (${filtered.length} samples in window)`;
+      summary.textContent = `Window ${fLbl} -> ${tLbl} (${filtered.length} samples in window)${rbSuffix}`;
     }
   }
 
@@ -602,6 +685,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     const { yMin, yMax } = getCustomYBounds();
     activeMinMs = minMs ?? null;
     activeMaxMs = maxMs ?? null;
+    activeReboots = detectReboots(records);
 
     const { datasets, yLabel, showLegend } = buildChartDatasets(filteredRecords);
     const ctx = document.getElementById("tsChart").getContext("2d");
@@ -654,11 +738,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
             maxRotation: 0,
             callback: (value) => {
               if (typeof value !== "number") return "";
-              if (
-                (activeMinMs !== null && Math.abs(value - activeMinMs) < 1) ||
-                (activeMaxMs !== null && Math.abs(value - activeMaxMs) < 1)
-              ) {
-                return formatClockLabel(value, true);
+              const isStart = activeMinMs !== null && Math.abs(value - activeMinMs) < 1;
+              const isEnd = activeMaxMs !== null && Math.abs(value - activeMaxMs) < 1;
+              if (isStart || isEnd) {
+                const rem = ((value % FIFTEEN_MIN_MS) + FIFTEEN_MIN_MS) % FIFTEEN_MIN_MS;
+                const nearFifteen = rem < 90_000 || (FIFTEEN_MIN_MS - rem) < 90_000;
+                return nearFifteen ? "" : formatClockLabel(value, true);
               }
               if (value % FIFTEEN_MIN_MS === 0) {
                 return formatClockLabel(value, false);
@@ -682,7 +767,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
       chart = new Chart(ctx, {
         type: "line",
         data: { datasets },
-        options
+        options,
+        plugins: [rebootMarkerPlugin]
       });
     } else if (chart) {
       chart.data.datasets = datasets;
@@ -770,9 +856,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
   function refreshView() {
     renderTimer = null;
     const filtered = getFilteredRecords();
+    updateChart(filtered);
     updateRangeUI(filtered);
     syncChannelDropdown(filtered.length ? filtered : records);
-    updateChart(filtered);
     const latest = filtered.length ? filtered[filtered.length - 1] : (records.length ? records[records.length - 1] : null);
     if (latest) {
       renderLatestSummary(latest, filtered.length);
@@ -788,6 +874,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   function appendParsedRecord(record) {
     record._ms = Date.parse(record.recorded_at || "");
+    const sys = getSystemInfo(record);
+    record._uptimeStr = sys.system_uptime || null;
+    record._uptimeSec = parseUptimeSeconds(record._uptimeStr);
     records.push(record);
     if (records.length > MAX_SAMPLES) {
       records.shift();
@@ -808,6 +897,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
     document.getElementById("yMinInput").value = "";
     document.getElementById("yMaxInput").value = "";
     updateChart(getFilteredRecords());
+  });
+  document.getElementById("showRebootsCb").addEventListener("change", () => {
+    updateChart(getFilteredRecords());
+    updateRangeUI(getFilteredRecords());
   });
 
   document.getElementById("rangeModeSelect").addEventListener("change", () => {
@@ -877,11 +970,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
 </script>
 </body>
 </html>
-"""
+""".replace("__MAX_SAMPLES__", str(DEFAULT_HISTORY))
 
 
 class LogTailer:
-    def __init__(self, filepath: str, history_limit: int = 300):
+    def __init__(self, filepath: str, history_limit: int = DEFAULT_HISTORY):
         self.filepath = filepath
         self.history_limit = history_limit
         self.lock = threading.Lock()
@@ -1033,7 +1126,9 @@ def main():
     parser.add_argument("logfile", help="Path to the .jsonl file being appended to")
     parser.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8080, help="Port number (default: 8080)")
-    parser.add_argument("--history", type=int, default=300, help="Initial samples to load (default: 300)")
+    parser.add_argument(
+        "--history", type=int, default=DEFAULT_HISTORY, help=f"Initial samples to load (default: {DEFAULT_HISTORY})"
+    )
     args = parser.parse_args()
 
     tailer = LogTailer(args.logfile, history_limit=args.history)
