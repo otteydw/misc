@@ -268,11 +268,16 @@ HTML_PAGE = """<!DOCTYPE html>
 <script>
   const MAX_SAMPLES = 2000;
   const GAP_THRESHOLD_MS = 2 * 60 * 1000;
+  const FIVE_MIN_MS = 5 * 60 * 1000;
+  const FIFTEEN_MIN_MS = 15 * 60 * 1000;
   const HOUR_MS = 60 * 60 * 1000;
 
   const records = [];
   let chart = null;
   let allVisible = true;
+  let renderTimer = null;
+  let activeMinMs = null;
+  let activeMaxMs = null;
 
   const METRIC_META = {
     ds_power: { direction: "downstream", field: "power", label: "Power (dBmV)" },
@@ -289,6 +294,16 @@ HTML_PAGE = """<!DOCTYPE html>
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   }
 
+  function formatClockLabel(ms, includeSeconds = false) {
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return "";
+    return d.toLocaleTimeString([], {
+      hour: "numeric",
+      minute: "2-digit",
+      ...(includeSeconds ? { second: "2-digit" } : {})
+    });
+  }
+
   function getFilteredRecords() {
     const mode = document.getElementById("rangeModeSelect").value;
     const fromInput = document.getElementById("fromInput");
@@ -298,14 +313,12 @@ HTML_PAGE = """<!DOCTYPE html>
     const toMs = toInput.value ? Date.parse(toInput.value) : null;
 
     return records.filter(rec => {
-      const ms = Date.parse(rec.recorded_at || "");
-      if (Number.isNaN(ms)) return false;
-
+      if (typeof rec._ms !== "number") return false;
       if (mode === "after") {
-        if (fromMs !== null && !Number.isNaN(fromMs) && ms < fromMs) return false;
+        if (fromMs !== null && !Number.isNaN(fromMs) && rec._ms < fromMs) return false;
       } else if (mode === "between") {
-        if (fromMs !== null && !Number.isNaN(fromMs) && ms < fromMs) return false;
-        if (toMs !== null && !Number.isNaN(toMs) && ms > toMs) return false;
+        if (fromMs !== null && !Number.isNaN(fromMs) && rec._ms < fromMs) return false;
+        if (toMs !== null && !Number.isNaN(toMs) && rec._ms > toMs) return false;
       }
       return true;
     });
@@ -369,11 +382,6 @@ HTML_PAGE = """<!DOCTYPE html>
     return `${direction === "downstream" ? "DS" : "US"} #${num} (${type})`;
   }
 
-  function formatHourLabel(ms) {
-    const d = new Date(ms);
-    return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  }
-
   function syncChannelDropdown(sourceRecords) {
     const metricKey = document.getElementById("metricSelect").value;
     const meta = METRIC_META[metricKey];
@@ -420,8 +428,8 @@ HTML_PAGE = """<!DOCTYPE html>
     let maxMs = -Infinity;
 
     for (const rec of filteredRecords) {
-      const ms = Date.parse(rec.recorded_at || "");
-      if (!Number.isNaN(ms)) {
+      const ms = rec._ms;
+      if (typeof ms === "number" && !Number.isNaN(ms)) {
         if (ms < minMs) minMs = ms;
         if (ms > maxMs) maxMs = ms;
       }
@@ -447,8 +455,8 @@ HTML_PAGE = """<!DOCTYPE html>
       let prevMs = null;
 
       for (const rec of filteredRecords) {
-        const ms = Date.parse(rec.recorded_at || "");
-        if (Number.isNaN(ms)) continue;
+        const ms = rec._ms;
+        if (typeof ms !== "number" || Number.isNaN(ms)) continue;
 
         if (prevMs !== null && (ms - prevMs) > GAP_THRESHOLD_MS) {
           points.push({ x: prevMs + 1, y: null, rawTs: null });
@@ -489,6 +497,9 @@ HTML_PAGE = """<!DOCTYPE html>
 
   function initOrUpdateChart(filteredRecords) {
     const { datasets, yLabel, minMs, maxMs } = buildChartDatasets(filteredRecords);
+    activeMinMs = minMs ?? null;
+    activeMaxMs = maxMs ?? null;
+
     const ctx = document.getElementById("tsChart").getContext("2d");
 
     if (!chart && typeof Chart !== "undefined") {
@@ -528,16 +539,34 @@ HTML_PAGE = """<!DOCTYPE html>
               max: maxMs,
               afterBuildTicks: (axis) => {
                 if (typeof axis.min !== "number" || typeof axis.max !== "number") return;
-                const firstHour = Math.ceil(axis.min / HOUR_MS) * HOUR_MS;
-                const ticks = [];
-                for (let t = firstHour; t <= axis.max; t += HOUR_MS) {
-                  ticks.push({ value: t });
+                // Grid lines every 5 minutes
+                const firstFive = Math.ceil(axis.min / FIVE_MIN_MS) * FIVE_MIN_MS;
+                const tickValues = new Set([axis.min]);
+                for (let t = firstFive; t <= axis.max; t += FIVE_MIN_MS) {
+                  tickValues.add(t);
                 }
-                axis.ticks = ticks;
+                tickValues.add(axis.max);
+                axis.ticks = [...tickValues].sort((a, b) => a - b).map(value => ({ value }));
               },
               ticks: {
                 color: "#94a3b8",
-                callback: (value) => formatHourLabel(value)
+                autoSkip: false,
+                maxRotation: 0,
+                callback: (value) => {
+                  if (typeof value !== "number") return "";
+                  // Always show start and end timestamps
+                  if (
+                    (activeMinMs !== null && Math.abs(value - activeMinMs) < 1) ||
+                    (activeMaxMs !== null && Math.abs(value - activeMaxMs) < 1)
+                  ) {
+                    return formatClockLabel(value, true);
+                  }
+                  // Show text labels every 15 minutes
+                  if (value % FIFTEEN_MIN_MS === 0) {
+                    return formatClockLabel(value, false);
+                  }
+                  return "";
+                }
               },
               grid: { color: "rgba(148, 163, 184, 0.12)" }
             },
@@ -634,6 +663,7 @@ HTML_PAGE = """<!DOCTYPE html>
   }
 
   function refreshView() {
+    renderTimer = null;
     const filtered = getFilteredRecords();
     updateRangeUI(filtered);
     syncChannelDropdown(filtered.length ? filtered : records);
@@ -646,12 +676,17 @@ HTML_PAGE = """<!DOCTYPE html>
     }
   }
 
-  function ingestRecord(record) {
+  function scheduleRefresh() {
+    if (renderTimer !== null) return;
+    renderTimer = setTimeout(refreshView, 40);
+  }
+
+  function appendParsedRecord(record) {
+    record._ms = Date.parse(record.recorded_at || "");
     records.push(record);
     if (records.length > MAX_SAMPLES) {
       records.shift();
     }
-    refreshView();
   }
 
   document.getElementById("metricSelect").addEventListener("change", refreshView);
@@ -698,9 +733,22 @@ HTML_PAGE = """<!DOCTYPE html>
   });
 
   const evtSource = new EventSource("/events");
+  evtSource.addEventListener("init", (event) => {
+    try {
+      const batch = JSON.parse(event.data);
+      records.splice(0, records.length);
+      for (const item of batch) {
+        appendParsedRecord(item);
+      }
+      refreshView();
+    } catch (e) {
+      console.error("Failed to parse init batch", e);
+    }
+  });
   evtSource.onmessage = (event) => {
     try {
-      ingestRecord(JSON.parse(event.data));
+      appendParsedRecord(JSON.parse(event.data));
+      scheduleRefresh();
     } catch (e) {
       console.error("Failed to parse SSE payload", e);
     }
@@ -717,12 +765,12 @@ HTML_PAGE = """<!DOCTYPE html>
 
 
 class LogTailer:
-    def __init__(self, filepath: str, history_limit: int = 2000):
+    def __init__(self, filepath: str, history_limit: int = 300):
         self.filepath = filepath
         self.history_limit = history_limit
         self.lock = threading.Lock()
         self.recent_lines: list[str] = []
-        self.clients: list[list[str]] = []
+        self.clients: list[dict] = []
         self._stop = threading.Event()
 
     def _read_initial(self):
@@ -748,19 +796,22 @@ class LogTailer:
             self.recent_lines.append(raw_json)
             if len(self.recent_lines) > self.history_limit:
                 self.recent_lines.pop(0)
-            for queue in self.clients:
-                queue.append(raw_json)
+            for client in self.clients:
+                client["live"].append(raw_json)
 
-    def register_client(self) -> list[str]:
+    def register_client(self) -> dict:
         with self.lock:
-            q = list(self.recent_lines)
-            self.clients.append(q)
-            return q
+            client = {
+                "init": list(self.recent_lines),
+                "live": [],
+            }
+            self.clients.append(client)
+            return client
 
-    def unregister_client(self, q: list[str]):
+    def unregister_client(self, client: dict):
         with self.lock:
-            if q in self.clients:
-                self.clients.remove(q)
+            if client in self.clients:
+                self.clients.remove(client)
 
     def watch(self):
         offset = self._read_initial()
@@ -822,12 +873,19 @@ def make_handler(tailer: LogTailer):
                 self.send_header("Connection", "keep-alive")
                 self.end_headers()
 
-                queue = tailer.register_client()
+                client = tailer.register_client()
                 try:
+                    # Send initial history in a single batched event for fast page load
+                    init_items = client["init"]
+                    client["init"] = []
+                    init_payload = f"event: init\ndata: [{','.join(init_items)}]\n\n".encode("utf-8")
+                    self.wfile.write(init_payload)
+                    self.wfile.flush()
+
                     while True:
                         pushed = False
-                        while queue:
-                            msg = queue.pop(0)
+                        while client["live"]:
+                            msg = client["live"].pop(0)
                             payload = f"data: {msg}\n\n".encode("utf-8")
                             self.wfile.write(payload)
                             pushed = True
@@ -840,7 +898,7 @@ def make_handler(tailer: LogTailer):
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     pass
                 finally:
-                    tailer.unregister_client(queue)
+                    tailer.unregister_client(client)
             else:
                 self.send_response(404)
                 self.end_headers()
@@ -860,9 +918,10 @@ def main():
     parser.add_argument("logfile", help="Path to the .jsonl file being appended to")
     parser.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8080, help="Port number (default: 8080)")
+    parser.add_argument("--history", type=int, default=300, help="Initial samples to load (default: 300)")
     args = parser.parse_args()
 
-    tailer = LogTailer(args.logfile)
+    tailer = LogTailer(args.logfile, history_limit=args.history)
     watcher_thread = threading.Thread(target=tailer.watch, daemon=True)
     watcher_thread.start()
 
