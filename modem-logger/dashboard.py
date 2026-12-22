@@ -242,6 +242,9 @@ HTML_PAGE = """<!DOCTYPE html>
 
 <script>
   const MAX_SAMPLES = 500;
+  const GAP_THRESHOLD_MS = 2 * 60 * 1000; // Break line if gap between samples exceeds 2 minutes
+  const HOUR_MS = 60 * 60 * 1000;
+
   const records = [];
   let chart = null;
   let allVisible = true;
@@ -291,6 +294,11 @@ HTML_PAGE = """<!DOCTYPE html>
     return `${direction === "downstream" ? "DS" : "US"} #${num} (${type})`;
   }
 
+  function formatHourLabel(ms) {
+    const d = new Date(ms);
+    return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  }
+
   function syncChannelDropdown() {
     const metricKey = document.getElementById("metricSelect").value;
     const meta = METRIC_META[metricKey];
@@ -332,15 +340,17 @@ HTML_PAGE = """<!DOCTYPE html>
     const channelFilter = document.getElementById("channelSelect").value;
     const meta = METRIC_META[metricKey];
 
-    const labels = records.map(r => {
-      if (!r.recorded_at) return "";
-      const d = new Date(r.recorded_at);
-      return Number.isNaN(d.getTime()) ? r.recorded_at : d.toLocaleTimeString();
-    });
-
-    // Collect ordered channel descriptors across buffered records
     const descriptors = new Map();
+    let minMs = Infinity;
+    let maxMs = -Infinity;
+
     for (const rec of records) {
+      const ms = Date.parse(rec.recorded_at || "");
+      if (!Number.isNaN(ms)) {
+        if (ms < minMs) minMs = ms;
+        if (ms > maxMs) maxMs = ms;
+      }
+
       const list = (rec.modem_data && rec.modem_data[meta.direction]) || [];
       for (const ch of list) {
         const key = channelKey(ch, meta.direction);
@@ -358,42 +368,63 @@ HTML_PAGE = """<!DOCTYPE html>
     const keys = [...descriptors.keys()];
     const datasets = keys.map((key, idx) => {
       const color = hslColor(idx, keys.length);
-      const data = records.map(rec => {
+      const points = [];
+      let prevMs = null;
+
+      for (const rec of records) {
+        const ms = Date.parse(rec.recorded_at || "");
+        if (Number.isNaN(ms)) continue;
+
+        if (prevMs !== null && (ms - prevMs) > GAP_THRESHOLD_MS) {
+          points.push({ x: prevMs + 1, y: null, rawTs: null });
+        }
+
         const list = (rec.modem_data && rec.modem_data[meta.direction]) || [];
         const match = list.find(ch => channelKey(ch, meta.direction) === key);
-        if (!match) return null;
-        const val = match[meta.field];
-        return (typeof val === "number" && Number.isFinite(val)) ? val : null;
-      });
+        const val = match ? match[meta.field] : null;
+
+        points.push({
+          x: ms,
+          y: (typeof val === "number" && Number.isFinite(val)) ? val : null,
+          rawTs: rec.recorded_at
+        });
+        prevMs = ms;
+      }
 
       return {
         label: key,
-        data,
+        data: points,
         borderColor: color,
         backgroundColor: color,
         borderWidth: keys.length > 12 ? 1.5 : 2,
         pointRadius: records.length > 60 ? 0 : 2.5,
         pointHoverRadius: 4,
-        spanGaps: true,
+        spanGaps: false,
         tension: 0.15
       };
     });
 
-    return { labels, datasets, yLabel: meta.label };
+    return {
+      datasets,
+      yLabel: meta.label,
+      minMs: Number.isFinite(minMs) ? minMs : undefined,
+      maxMs: Number.isFinite(maxMs) ? maxMs : undefined
+    };
   }
 
   function initOrUpdateChart() {
-    const { labels, datasets, yLabel } = buildChartDatasets();
+    const { datasets, yLabel, minMs, maxMs } = buildChartDatasets();
     const ctx = document.getElementById("tsChart").getContext("2d");
 
     if (!chart && typeof Chart !== "undefined") {
       chart = new Chart(ctx, {
         type: "line",
-        data: { labels, datasets },
+        data: { datasets },
         options: {
           responsive: true,
           maintainAspectRatio: false,
           animation: false,
+          parsing: false,
           interaction: { mode: "nearest", intersect: false },
           plugins: {
             legend: {
@@ -403,12 +434,37 @@ HTML_PAGE = """<!DOCTYPE html>
                 boxWidth: 12,
                 font: { size: 11 }
               }
+            },
+            tooltip: {
+              callbacks: {
+                title: (items) => {
+                  if (!items.length) return "";
+                  const raw = items[0].raw;
+                  if (raw && raw.rawTs) return raw.rawTs;
+                  return new Date(items[0].parsed.x).toLocaleString();
+                }
+              }
             }
           },
           scales: {
             x: {
-              ticks: { color: "#94a3b8", maxTicksLimit: 12 },
-              grid: { color: "rgba(148, 163, 184, 0.1)" }
+              type: "linear",
+              min: minMs,
+              max: maxMs,
+              afterBuildTicks: (axis) => {
+                if (typeof axis.min !== "number" || typeof axis.max !== "number") return;
+                const firstHour = Math.ceil(axis.min / HOUR_MS) * HOUR_MS;
+                const ticks = [];
+                for (let t = firstHour; t <= axis.max; t += HOUR_MS) {
+                  ticks.push({ value: t });
+                }
+                axis.ticks = ticks;
+              },
+              ticks: {
+                color: "#94a3b8",
+                callback: (value) => formatHourLabel(value)
+              },
+              grid: { color: "rgba(148, 163, 184, 0.12)" }
             },
             y: {
               title: { display: true, text: yLabel, color: "#94a3b8" },
@@ -419,8 +475,9 @@ HTML_PAGE = """<!DOCTYPE html>
         }
       });
     } else if (chart) {
-      chart.data.labels = labels;
       chart.data.datasets = datasets;
+      chart.options.scales.x.min = minMs;
+      chart.options.scales.x.max = maxMs;
       chart.options.scales.y.title.text = yLabel;
       chart.update("none");
     }
@@ -563,17 +620,20 @@ class LogTailer:
     def _read_initial(self):
         if not os.path.exists(self.filepath):
             return 0
-        with open(self.filepath, "r", encoding="utf-8", errors="replace") as f:
-            lines = [line.strip() for line in f if line.strip()]
-            valid = []
-            for ln in lines[-self.history_limit :]:
-                try:
-                    json.loads(ln)
-                    valid.append(ln)
-                except json.JSONDecodeError:
-                    continue
-            self.recent_lines = valid
-            return f.tell()
+        with open(self.filepath, "rb") as f:
+            raw = f.read()
+            offset = len(raw)
+
+        lines = [ln.decode("utf-8", errors="replace").strip() for ln in raw.splitlines() if ln.strip()]
+        valid = []
+        for ln in lines[-self.history_limit :]:
+            try:
+                json.loads(ln)
+                valid.append(ln)
+            except json.JSONDecodeError:
+                continue
+        self.recent_lines = valid
+        return offset
 
     def _broadcast(self, raw_json: str):
         with self.lock:
@@ -607,19 +667,20 @@ class LogTailer:
                     offset = 0
 
                 if size > offset:
-                    with open(self.filepath, "r", encoding="utf-8", errors="replace") as f:
+                    with open(self.filepath, "rb") as f:
                         f.seek(offset)
-                        chunk = f.read()
-                        last_nl = chunk.rfind("\n")
-                        if last_nl == -1:
-                            # Wait until a full newline-terminated record is written
-                            time.sleep(0.5)
-                            continue
-                        complete_chunk = chunk[: last_nl + 1]
-                        offset += len(complete_chunk.encode("utf-8"))
+                        chunk = f.read(size - offset)
 
-                    for line in complete_chunk.splitlines():
-                        line = line.strip()
+                    last_nl = chunk.rfind(b"\n")
+                    if last_nl == -1:
+                        time.sleep(0.5)
+                        continue
+
+                    complete_bytes = chunk[: last_nl + 1]
+                    offset += len(complete_bytes)
+
+                    for raw_line in complete_bytes.splitlines():
+                        line = raw_line.decode("utf-8", errors="replace").strip()
                         if not line:
                             continue
                         try:
