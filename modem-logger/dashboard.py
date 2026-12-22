@@ -316,6 +316,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
     us_power: { direction: "upstream", field: "power", label: "Upstream Power (dBmV)" }
   };
 
+  function getSystemInfo(rec) {
+    return rec?.modem_data?.system_info || rec?.system_info || {};
+  }
+
   function parseUptimeSeconds(uptimeStr) {
     if (typeof uptimeStr !== "string") return null;
     const m = uptimeStr.match(/(\d+)\s+days?\s+(\d+)h:(\d+)m:(\d+)s/i);
@@ -332,25 +336,26 @@ HTML_PAGE = r"""<!DOCTYPE html>
     if (!show) return [];
 
     const markers = [];
-    let prev = null;
+    let prevUpSec = null;
+    let prevUptimeStr = null;
 
     for (const rec of sourceRecords) {
       if (typeof rec._ms !== "number" || Number.isNaN(rec._ms)) continue;
       const upSec = rec._uptimeSec;
+      const upStr = rec._uptimeStr;
 
-      if (prev !== null && typeof upSec === "number" && typeof prev._uptimeSec === "number") {
-        const elapsedSec = (rec._ms - prev._ms) / 1000;
-        const wentBackwards = upSec < prev._uptimeSec - 1;
-        const resetDuringGap = elapsedSec > 5 && upSec < elapsedSec - 5;
-        if (wentBackwards || resetDuringGap) {
+      if (typeof upSec === "number" && !Number.isNaN(upSec)) {
+        if (prevUpSec !== null && upSec < prevUpSec) {
           markers.push({
             x: rec._ms,
             rawTs: rec.recorded_at,
-            uptime: rec.system_info?.system_uptime || `${upSec}s`
+            fromUptime: prevUptimeStr,
+            toUptime: upStr
           });
         }
+        prevUpSec = upSec;
+        prevUptimeStr = upStr;
       }
-      prev = rec;
     }
     return markers;
   }
@@ -365,11 +370,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
       const ctx = chart.ctx;
       ctx.save();
-      ctx.strokeStyle = "rgba(239, 68, 68, 0.85)";
+      ctx.strokeStyle = "rgba(248, 113, 113, 0.95)";
       ctx.fillStyle = "#fca5a5";
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([5, 4]);
-      ctx.font = "11px ui-sans-serif, system-ui, sans-serif";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      ctx.font = "bold 11px ui-sans-serif, system-ui, sans-serif";
 
       for (const rb of activeReboots) {
         const px = xScale.getPixelForValue(rb.x);
@@ -381,8 +386,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
         ctx.stroke();
 
         ctx.setLineDash([]);
-        ctx.fillText("Reboot", px + 4, chart.chartArea.top + 12);
-        ctx.setLineDash([5, 4]);
+        ctx.fillText("Reboot", px + 5, chart.chartArea.top + 14);
+        ctx.setLineDash([6, 4]);
       }
       ctx.restore();
     }
@@ -804,14 +809,16 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
     const latest = filteredRecords.length ? filteredRecords[filteredRecords.length - 1] : null;
     const h = latest?.health_info || {};
-    const rbText = activeReboots.length ? ` | Reboots detected: ${activeReboots.length}` : "";
+    const rbDetail = activeReboots.length
+      ? ` | Reboots (${activeReboots.length}): ${activeReboots.map(r => `${new Date(r.x).toLocaleTimeString()} (${r.fromUptime} -> ${r.toUptime})`).join(", ")}`
+      : " | Reboots: 0";
     const nullNote = nonNullCount === 0 ? " | All latency values in current window are null" : ` | ${nonNullCount} latency points`;
     document.getElementById("healthSummary").textContent =
-      `Status: ${h.health_status || "—"} | ICMP: ${fmtNum(h.icmp_latency_ms, 1)} ms | TCP: ${fmtNum(h.tcp_latency_ms, 1)} ms | HTTP: ${fmtNum(h.http_latency_ms, 1)} ms${rbText}${nullNote}`;
+      `Status: ${h.health_status || "—"} | ICMP: ${fmtNum(h.icmp_latency_ms, 1)} ms | TCP: ${fmtNum(h.tcp_latency_ms, 1)} ms | HTTP: ${fmtNum(h.http_latency_ms, 1)} ms${rbDetail}${nullNote}`;
   }
 
   function renderLatestSummary(record, filteredCount) {
-    const sys = record.system_info || {};
+    const sys = getSystemInfo(record);
     const md = record.modem_data || {};
     const h = record.health_info || {};
     const ds = md.downstream || [];
@@ -907,7 +914,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   function appendParsedRecord(record) {
     record._ms = Date.parse(record.recorded_at || "");
-    record._uptimeSec = parseUptimeSeconds(record.system_info?.system_uptime);
+    const sys = getSystemInfo(record);
+    record._uptimeStr = sys.system_uptime || null;
+    record._uptimeSec = parseUptimeSeconds(record._uptimeStr);
     records.push(record);
     if (records.length > MAX_SAMPLES) {
       records.shift();
