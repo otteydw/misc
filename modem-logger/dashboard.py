@@ -97,16 +97,17 @@ HTML_PAGE = """<!DOCTYPE html>
     gap: 8px;
     align-items: center;
   }
-  select, button {
+  select, input[type="datetime-local"], button {
     background: var(--panel-2);
     color: var(--text);
     border: 1px solid var(--border);
     border-radius: 6px;
     padding: 6px 10px;
     font-size: 0.85rem;
-    cursor: pointer;
   }
+  select, button { cursor: pointer; }
   button:hover { border-color: var(--accent); }
+  .hidden { display: none; }
   .chart-box {
     position: relative;
     height: 360px;
@@ -158,7 +159,7 @@ HTML_PAGE = """<!DOCTYPE html>
   <header>
     <div>
       <h1 id="title">Waiting for log data...</h1>
-      <div class="meta" id="subtitle">Tailing JSONL stream (<span id="sampleCount">0</span> samples loaded)</div>
+      <div class="meta" id="subtitle">Tailing JSONL stream (<span id="sampleCount">0</span> matching samples)</div>
     </div>
     <div>
       <span class="badge" id="statusBadge">Connecting</span>
@@ -189,8 +190,32 @@ HTML_PAGE = """<!DOCTYPE html>
 
       <div class="control-group">
         <button id="toggleAllBtn" type="button">Toggle All Series</button>
-        <button id="clearHistoryBtn" type="button">Clear Chart Buffer</button>
+        <button id="clearHistoryBtn" type="button">Clear Buffer</button>
       </div>
+    </div>
+
+    <div class="controls" style="margin-bottom: 14px; padding-top: 8px; border-top: 1px solid var(--border);">
+      <div class="control-group">
+        <label for="rangeModeSelect" class="meta">Time Range:</label>
+        <select id="rangeModeSelect">
+          <option value="all">All Loaded</option>
+          <option value="after">Live View After X</option>
+          <option value="between">Between X and Y</option>
+        </select>
+
+        <span id="fromWrap" class="hidden control-group">
+          <label for="fromInput" class="meta">From (X):</label>
+          <input id="fromInput" type="datetime-local" step="1" />
+        </span>
+
+        <span id="toWrap" class="hidden control-group">
+          <label for="toInput" class="meta">To (Y):</label>
+          <input id="toInput" type="datetime-local" step="1" />
+        </span>
+
+        <button id="resetRangeBtn" type="button">Reset Range</button>
+      </div>
+      <div class="meta" id="rangeSummary">Showing all buffered samples</div>
     </div>
 
     <div class="chart-box">
@@ -241,8 +266,8 @@ HTML_PAGE = """<!DOCTYPE html>
   </section>
 
 <script>
-  const MAX_SAMPLES = 500;
-  const GAP_THRESHOLD_MS = 2 * 60 * 1000; // Break line if gap between samples exceeds 2 minutes
+  const MAX_SAMPLES = 2000;
+  const GAP_THRESHOLD_MS = 2 * 60 * 1000;
   const HOUR_MS = 60 * 60 * 1000;
 
   const records = [];
@@ -256,6 +281,56 @@ HTML_PAGE = """<!DOCTYPE html>
     ds_uncorrected: { direction: "downstream", field: "uncorrected", label: "Uncorrected Codewords" },
     us_power: { direction: "upstream", field: "power", label: "Upstream Power (dBmV)" }
   };
+
+  function toLocalInputValue(ms) {
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return "";
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  function getFilteredRecords() {
+    const mode = document.getElementById("rangeModeSelect").value;
+    const fromInput = document.getElementById("fromInput");
+    const toInput = document.getElementById("toInput");
+
+    const fromMs = fromInput.value ? Date.parse(fromInput.value) : null;
+    const toMs = toInput.value ? Date.parse(toInput.value) : null;
+
+    return records.filter(rec => {
+      const ms = Date.parse(rec.recorded_at || "");
+      if (Number.isNaN(ms)) return false;
+
+      if (mode === "after") {
+        if (fromMs !== null && !Number.isNaN(fromMs) && ms < fromMs) return false;
+      } else if (mode === "between") {
+        if (fromMs !== null && !Number.isNaN(fromMs) && ms < fromMs) return false;
+        if (toMs !== null && !Number.isNaN(toMs) && ms > toMs) return false;
+      }
+      return true;
+    });
+  }
+
+  function updateRangeUI(filtered) {
+    const mode = document.getElementById("rangeModeSelect").value;
+    const fromWrap = document.getElementById("fromWrap");
+    const toWrap = document.getElementById("toWrap");
+    const summary = document.getElementById("rangeSummary");
+
+    fromWrap.classList.toggle("hidden", mode === "all");
+    toWrap.classList.toggle("hidden", mode !== "between");
+
+    if (mode === "all") {
+      summary.textContent = `Showing all ${filtered.length} buffered samples`;
+    } else if (mode === "after") {
+      const fromVal = document.getElementById("fromInput").value || "(not set)";
+      summary.textContent = `Live after ${fromVal} (${filtered.length} matching)`;
+    } else {
+      const fromVal = document.getElementById("fromInput").value || "(start)";
+      const toVal = document.getElementById("toInput").value || "(end)";
+      summary.textContent = `Window ${fromVal} -> ${toVal} (${filtered.length} matching)`;
+    }
+  }
 
   function hslColor(index, total) {
     const hue = Math.round((index * 360) / Math.max(total, 1));
@@ -299,14 +374,14 @@ HTML_PAGE = """<!DOCTYPE html>
     return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   }
 
-  function syncChannelDropdown() {
+  function syncChannelDropdown(sourceRecords) {
     const metricKey = document.getElementById("metricSelect").value;
     const meta = METRIC_META[metricKey];
     const select = document.getElementById("channelSelect");
     const prevValue = select.value;
 
     const seen = new Map();
-    for (const rec of records) {
+    for (const rec of sourceRecords) {
       const list = (rec.modem_data && rec.modem_data[meta.direction]) || [];
       for (const ch of list) {
         const key = channelKey(ch, meta.direction);
@@ -335,7 +410,7 @@ HTML_PAGE = """<!DOCTYPE html>
     }
   }
 
-  function buildChartDatasets() {
+  function buildChartDatasets(filteredRecords) {
     const metricKey = document.getElementById("metricSelect").value;
     const channelFilter = document.getElementById("channelSelect").value;
     const meta = METRIC_META[metricKey];
@@ -344,7 +419,7 @@ HTML_PAGE = """<!DOCTYPE html>
     let minMs = Infinity;
     let maxMs = -Infinity;
 
-    for (const rec of records) {
+    for (const rec of filteredRecords) {
       const ms = Date.parse(rec.recorded_at || "");
       if (!Number.isNaN(ms)) {
         if (ms < minMs) minMs = ms;
@@ -371,7 +446,7 @@ HTML_PAGE = """<!DOCTYPE html>
       const points = [];
       let prevMs = null;
 
-      for (const rec of records) {
+      for (const rec of filteredRecords) {
         const ms = Date.parse(rec.recorded_at || "");
         if (Number.isNaN(ms)) continue;
 
@@ -397,7 +472,7 @@ HTML_PAGE = """<!DOCTYPE html>
         borderColor: color,
         backgroundColor: color,
         borderWidth: keys.length > 12 ? 1.5 : 2,
-        pointRadius: records.length > 60 ? 0 : 2.5,
+        pointRadius: filteredRecords.length > 60 ? 0 : 2.5,
         pointHoverRadius: 4,
         spanGaps: false,
         tension: 0.15
@@ -412,8 +487,8 @@ HTML_PAGE = """<!DOCTYPE html>
     };
   }
 
-  function initOrUpdateChart() {
-    const { datasets, yLabel, minMs, maxMs } = buildChartDatasets();
+  function initOrUpdateChart(filteredRecords) {
+    const { datasets, yLabel, minMs, maxMs } = buildChartDatasets(filteredRecords);
     const ctx = document.getElementById("tsChart").getContext("2d");
 
     if (!chart && typeof Chart !== "undefined") {
@@ -483,7 +558,7 @@ HTML_PAGE = """<!DOCTYPE html>
     }
   }
 
-  function renderLatestSummary(record) {
+  function renderLatestSummary(record, filteredCount) {
     const sys = record.system_info || {};
     const md = record.modem_data || {};
     const ds = md.downstream || [];
@@ -492,7 +567,7 @@ HTML_PAGE = """<!DOCTYPE html>
     document.getElementById("title").textContent =
       `${record.manufacturer || ""} ${record.model || "Modem"} — Live Telemetry`;
     document.getElementById("subtitle").innerHTML =
-      `Sample: ${record.recorded_at || ""} | Modem Clock: ${sys.current_time || "—"} | <span id="sampleCount">${records.length}</span> samples loaded`;
+      `Sample: ${record.recorded_at || ""} | Modem Clock: ${sys.current_time || "—"} | <span id="sampleCount">${filteredCount}</span> matching samples`;
 
     const badge = document.getElementById("statusBadge");
     const online = record.connection_status === "online" && record.docsis_status === "Operational";
@@ -558,23 +633,56 @@ HTML_PAGE = """<!DOCTYPE html>
     `).join("");
   }
 
+  function refreshView() {
+    const filtered = getFilteredRecords();
+    updateRangeUI(filtered);
+    syncChannelDropdown(filtered.length ? filtered : records);
+    initOrUpdateChart(filtered);
+    const latest = filtered.length ? filtered[filtered.length - 1] : (records.length ? records[records.length - 1] : null);
+    if (latest) {
+      renderLatestSummary(latest, filtered.length);
+    } else {
+      document.getElementById("sampleCount").textContent = "0";
+    }
+  }
+
   function ingestRecord(record) {
     records.push(record);
     if (records.length > MAX_SAMPLES) {
       records.shift();
     }
-    syncChannelDropdown();
-    renderLatestSummary(record);
-    initOrUpdateChart();
+    refreshView();
   }
 
-  document.getElementById("metricSelect").addEventListener("change", () => {
-    syncChannelDropdown();
-    initOrUpdateChart();
-  });
+  document.getElementById("metricSelect").addEventListener("change", refreshView);
   document.getElementById("channelSelect").addEventListener("change", () => {
-    initOrUpdateChart();
+    initOrUpdateChart(getFilteredRecords());
   });
+
+  document.getElementById("rangeModeSelect").addEventListener("change", () => {
+    const mode = document.getElementById("rangeModeSelect").value;
+    const fromInput = document.getElementById("fromInput");
+    const toInput = document.getElementById("toInput");
+    const now = Date.now();
+    if (mode !== "all" && !fromInput.value) {
+      fromInput.value = toLocalInputValue(now - HOUR_MS);
+    }
+    if (mode === "between" && !toInput.value) {
+      toInput.value = toLocalInputValue(now);
+    }
+    refreshView();
+  });
+
+  document.getElementById("fromInput").addEventListener("change", refreshView);
+  document.getElementById("toInput").addEventListener("change", refreshView);
+
+  document.getElementById("resetRangeBtn").addEventListener("click", () => {
+    document.getElementById("rangeModeSelect").value = "all";
+    document.getElementById("fromInput").value = "";
+    document.getElementById("toInput").value = "";
+    refreshView();
+  });
+
   document.getElementById("toggleAllBtn").addEventListener("click", () => {
     if (!chart) return;
     allVisible = !allVisible;
@@ -583,10 +691,10 @@ HTML_PAGE = """<!DOCTYPE html>
     });
     chart.update();
   });
+
   document.getElementById("clearHistoryBtn").addEventListener("click", () => {
     records.splice(0, records.length);
-    initOrUpdateChart();
-    document.getElementById("sampleCount").textContent = "0";
+    refreshView();
   });
 
   const evtSource = new EventSource("/events");
@@ -609,7 +717,7 @@ HTML_PAGE = """<!DOCTYPE html>
 
 
 class LogTailer:
-    def __init__(self, filepath: str, history_limit: int = 500):
+    def __init__(self, filepath: str, history_limit: int = 2000):
         self.filepath = filepath
         self.history_limit = history_limit
         self.lock = threading.Lock()
