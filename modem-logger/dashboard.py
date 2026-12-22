@@ -7,7 +7,7 @@ import threading
 import time
 from urllib.parse import urlparse
 
-HTML_PAGE = """<!DOCTYPE html>
+HTML_PAGE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
@@ -97,7 +97,7 @@ HTML_PAGE = """<!DOCTYPE html>
     gap: 8px;
     align-items: center;
   }
-  select, input[type="datetime-local"], button {
+  select, input[type="datetime-local"], input[type="number"], button {
     background: var(--panel-2);
     color: var(--text);
     border: 1px solid var(--border);
@@ -105,6 +105,7 @@ HTML_PAGE = """<!DOCTYPE html>
     padding: 6px 10px;
     font-size: 0.85rem;
   }
+  input[type="number"] { width: 84px; }
   select, button { cursor: pointer; }
   button:hover { border-color: var(--accent); }
   .hidden { display: none; }
@@ -189,6 +190,13 @@ HTML_PAGE = """<!DOCTYPE html>
           <option value="__QAM__">QAM Channels Only</option>
           <option value="__OFDM__">OFDM Channels Only</option>
         </select>
+
+        <label for="yMinInput" class="meta">Y Min:</label>
+        <input id="yMinInput" type="number" step="any" placeholder="auto" />
+
+        <label for="yMaxInput" class="meta">Y Max:</label>
+        <input id="yMaxInput" type="number" step="any" placeholder="auto" />
+        <button id="clearYBtn" type="button">Auto Y</button>
       </div>
 
       <div class="control-group">
@@ -310,7 +318,6 @@ HTML_PAGE = """<!DOCTYPE html>
 
   function parseUptimeSeconds(uptimeStr) {
     if (typeof uptimeStr !== "string") return null;
-    // Matches e.g. "0 days 01h:00m:46s" or "3 days 12h:05m:01s"
     const m = uptimeStr.match(/(\d+)\s+days?\s+(\d+)h:(\d+)m:(\d+)s/i);
     if (!m) return null;
     const days = Number(m[1]);
@@ -320,14 +327,14 @@ HTML_PAGE = """<!DOCTYPE html>
     return (((days * 24 + hours) * 60) + mins) * 60 + secs;
   }
 
-  function detectReboots(filteredRecords) {
+  function detectReboots(sourceRecords) {
     const show = document.getElementById("showRebootsCb").checked;
     if (!show) return [];
 
     const markers = [];
     let prev = null;
 
-    for (const rec of filteredRecords) {
+    for (const rec of sourceRecords) {
       if (typeof rec._ms !== "number" || Number.isNaN(rec._ms)) continue;
       const upSec = rec._uptimeSec;
 
@@ -398,28 +405,74 @@ HTML_PAGE = """<!DOCTYPE html>
     });
   }
 
-  function getFilteredRecords() {
+  function getRangeBounds() {
     const mode = document.getElementById("rangeModeSelect").value;
-    const fromInput = document.getElementById("fromInput");
-    const toInput = document.getElementById("toInput");
+    const fromVal = document.getElementById("fromInput").value;
+    const toVal = document.getElementById("toInput").value;
+    const fromMs = fromVal ? Date.parse(fromVal) : null;
+    const toMs = toVal ? Date.parse(toVal) : null;
 
-    const fromMs = fromInput.value ? Date.parse(fromInput.value) : null;
-    const toMs = toInput.value ? Date.parse(toInput.value) : null;
+    return {
+      mode,
+      fromMs: (fromMs !== null && !Number.isNaN(fromMs)) ? fromMs : null,
+      toMs: (toMs !== null && !Number.isNaN(toMs)) ? toMs : null
+    };
+  }
+
+  function getCustomYBounds() {
+    const minRaw = document.getElementById("yMinInput").value;
+    const maxRaw = document.getElementById("yMaxInput").value;
+    const yMin = minRaw !== "" && Number.isFinite(Number(minRaw)) ? Number(minRaw) : undefined;
+    const yMax = maxRaw !== "" && Number.isFinite(Number(maxRaw)) ? Number(maxRaw) : undefined;
+    return { yMin, yMax };
+  }
+
+  function getFilteredRecords() {
+    const { mode, fromMs, toMs } = getRangeBounds();
 
     return records.filter(rec => {
       if (typeof rec._ms !== "number" || Number.isNaN(rec._ms)) return false;
-      if (mode === "after") {
-        if (fromMs !== null && !Number.isNaN(fromMs) && rec._ms < fromMs) return false;
-      } else if (mode === "between") {
-        if (fromMs !== null && !Number.isNaN(fromMs) && rec._ms < fromMs) return false;
-        if (toMs !== null && !Number.isNaN(toMs) && rec._ms > toMs) return false;
+      if (mode === "after" && fromMs !== null && rec._ms < fromMs) return false;
+      if (mode === "between") {
+        if (fromMs !== null && rec._ms < fromMs) return false;
+        if (toMs !== null && rec._ms > toMs) return false;
       }
       return true;
     });
   }
 
+  function computeAxisBounds(filteredRecords) {
+    const { mode, fromMs, toMs } = getRangeBounds();
+    let dataMin = Infinity;
+    let dataMax = -Infinity;
+
+    for (const rec of filteredRecords) {
+      if (typeof rec._ms === "number" && !Number.isNaN(rec._ms)) {
+        if (rec._ms < dataMin) dataMin = rec._ms;
+        if (rec._ms > dataMax) dataMax = rec._ms;
+      }
+    }
+
+    let minMs = Number.isFinite(dataMin) ? dataMin : undefined;
+    let maxMs = Number.isFinite(dataMax) ? dataMax : undefined;
+
+    if (mode === "after" && fromMs !== null) {
+      minMs = fromMs;
+      maxMs = Math.max(Number.isFinite(dataMax) ? dataMax : fromMs, Date.now());
+    } else if (mode === "between") {
+      if (fromMs !== null) minMs = fromMs;
+      if (toMs !== null) maxMs = toMs;
+    }
+
+    if (minMs !== undefined && maxMs !== undefined && maxMs <= minMs) {
+      maxMs = minMs + FIVE_MIN_MS;
+    }
+
+    return { minMs, maxMs };
+  }
+
   function updateRangeUI(filtered) {
-    const mode = document.getElementById("rangeModeSelect").value;
+    const { mode, fromMs, toMs } = getRangeBounds();
     const fromWrap = document.getElementById("fromWrap");
     const toWrap = document.getElementById("toWrap");
     const summary = document.getElementById("rangeSummary");
@@ -430,12 +483,12 @@ HTML_PAGE = """<!DOCTYPE html>
     if (mode === "all") {
       summary.textContent = `Showing all ${filtered.length} buffered samples`;
     } else if (mode === "after") {
-      const fromVal = document.getElementById("fromInput").value || "(not set)";
-      summary.textContent = `Live after ${fromVal} (${filtered.length} matching)`;
+      const lbl = fromMs !== null ? new Date(fromMs).toLocaleString() : "(not set)";
+      summary.textContent = `Live after ${lbl} (${filtered.length} samples in window)`;
     } else {
-      const fromVal = document.getElementById("fromInput").value || "(start)";
-      const toVal = document.getElementById("toInput").value || "(end)";
-      summary.textContent = `Window ${fromVal} -> ${toVal} (${filtered.length} matching)`;
+      const fLbl = fromMs !== null ? new Date(fromMs).toLocaleString() : "(start)";
+      const tLbl = toMs !== null ? new Date(toMs).toLocaleString() : "(end)";
+      summary.textContent = `Window ${fLbl} -> ${tLbl} (${filtered.length} samples in window)`;
     }
   }
 
@@ -512,7 +565,7 @@ HTML_PAGE = """<!DOCTYPE html>
     }
   }
 
-  function buildTimeScaleOptions(yLabel, minMs, maxMs, showLegend) {
+  function buildTimeScaleOptions(yLabel, minMs, maxMs, showLegend, { yMin = undefined, yMax = undefined, suggestedMax = undefined } = {}) {
     return {
       responsive: true,
       maintainAspectRatio: false,
@@ -576,6 +629,9 @@ HTML_PAGE = """<!DOCTYPE html>
           grid: { color: "rgba(148, 163, 184, 0.12)" }
         },
         y: {
+          min: yMin,
+          max: yMax,
+          suggestedMax,
           title: { display: true, text: yLabel, color: "#94a3b8" },
           ticks: { color: "#94a3b8" },
           grid: { color: "rgba(148, 163, 184, 0.12)" }
@@ -590,16 +646,7 @@ HTML_PAGE = """<!DOCTYPE html>
     const meta = METRIC_META[metricKey];
 
     const descriptors = new Map();
-    let minMs = Infinity;
-    let maxMs = -Infinity;
-
     for (const rec of filteredRecords) {
-      const ms = rec._ms;
-      if (typeof ms === "number" && !Number.isNaN(ms)) {
-        if (ms < minMs) minMs = ms;
-        if (ms > maxMs) maxMs = ms;
-      }
-
       const list = (rec.modem_data && rec.modem_data[meta.direction]) || [];
       for (const ch of list) {
         const key = channelKey(ch, meta.direction);
@@ -653,12 +700,7 @@ HTML_PAGE = """<!DOCTYPE html>
       };
     });
 
-    return {
-      datasets,
-      yLabel: meta.label,
-      minMs: Number.isFinite(minMs) ? minMs : undefined,
-      maxMs: Number.isFinite(maxMs) ? maxMs : undefined
-    };
+    return { datasets, yLabel: meta.label };
   }
 
   function buildLatencyChartData(filteredRecords) {
@@ -668,8 +710,10 @@ HTML_PAGE = """<!DOCTYPE html>
       { field: "http_latency_ms", label: "HTTP (ms)", color: "#fbbf24" }
     ];
 
+    let nonNullCount = 0;
     const datasets = seriesSpec.map(spec => {
       const points = [];
+      let seriesNonNull = 0;
       let prevMs = null;
 
       for (const rec of filteredRecords) {
@@ -681,9 +725,15 @@ HTML_PAGE = """<!DOCTYPE html>
         }
 
         const val = rec.health_info ? rec.health_info[spec.field] : null;
+        const numVal = (typeof val === "number" && Number.isFinite(val)) ? val : null;
+        if (numVal !== null) {
+          nonNullCount++;
+          seriesNonNull++;
+        }
+
         points.push({
           x: ms,
-          y: (typeof val === "number" && Number.isFinite(val)) ? val : null,
+          y: numVal,
           rawTs: rec.recorded_at
         });
         prevMs = ms;
@@ -695,24 +745,26 @@ HTML_PAGE = """<!DOCTYPE html>
         borderColor: spec.color,
         backgroundColor: spec.color,
         borderWidth: 2,
-        pointRadius: filteredRecords.length > 60 ? 0 : 2.5,
-        pointHoverRadius: 4,
+        pointRadius: seriesNonNull <= 3 ? 4 : (filteredRecords.length > 80 ? 0 : 2.5),
+        pointHoverRadius: 5,
         spanGaps: false,
         tension: 0.15
       };
     });
 
-    return datasets;
+    return { datasets, nonNullCount };
   }
 
   function updateCharts(filteredRecords) {
-    const { datasets, yLabel, minMs, maxMs } = buildChannelChartData(filteredRecords);
+    const { minMs, maxMs } = computeAxisBounds(filteredRecords);
+    const { yMin, yMax } = getCustomYBounds();
     activeMinMs = minMs ?? null;
     activeMaxMs = maxMs ?? null;
-    activeReboots = detectReboots(filteredRecords);
+    activeReboots = detectReboots(records);
 
+    const { datasets, yLabel } = buildChannelChartData(filteredRecords);
     const chCtx = document.getElementById("tsChart").getContext("2d");
-    const chOptions = buildTimeScaleOptions(yLabel, minMs, maxMs, true);
+    const chOptions = buildTimeScaleOptions(yLabel, minMs, maxMs, true, { yMin, yMax });
 
     if (!channelChart && typeof Chart !== "undefined") {
       channelChart = new Chart(chCtx, {
@@ -727,9 +779,15 @@ HTML_PAGE = """<!DOCTYPE html>
       channelChart.update("none");
     }
 
-    const latDatasets = buildLatencyChartData(filteredRecords);
+    const { datasets: latDatasets, nonNullCount } = buildLatencyChartData(filteredRecords);
     const latCtx = document.getElementById("latencyChart").getContext("2d");
-    const latOptions = buildTimeScaleOptions("Latency (ms)", minMs, maxMs, true);
+    const latOptions = buildTimeScaleOptions(
+      "Latency (ms)",
+      minMs,
+      maxMs,
+      true,
+      { yMin: 0, suggestedMax: nonNullCount === 0 ? 50 : undefined }
+    );
 
     if (!latencyChart && typeof Chart !== "undefined") {
       latencyChart = new Chart(latCtx, {
@@ -747,8 +805,9 @@ HTML_PAGE = """<!DOCTYPE html>
     const latest = filteredRecords.length ? filteredRecords[filteredRecords.length - 1] : null;
     const h = latest?.health_info || {};
     const rbText = activeReboots.length ? ` | Reboots detected: ${activeReboots.length}` : "";
+    const nullNote = nonNullCount === 0 ? " | All latency values in current window are null" : ` | ${nonNullCount} latency points`;
     document.getElementById("healthSummary").textContent =
-      `Status: ${h.health_status || "—"} | ICMP: ${fmtNum(h.icmp_latency_ms, 1)} ms | TCP: ${fmtNum(h.tcp_latency_ms, 1)} ms | HTTP: ${fmtNum(h.http_latency_ms, 1)} ms${rbText}`;
+      `Status: ${h.health_status || "—"} | ICMP: ${fmtNum(h.icmp_latency_ms, 1)} ms | TCP: ${fmtNum(h.tcp_latency_ms, 1)} ms | HTTP: ${fmtNum(h.http_latency_ms, 1)} ms${rbText}${nullNote}`;
   }
 
   function renderLatestSummary(record, filteredCount) {
@@ -857,6 +916,17 @@ HTML_PAGE = """<!DOCTYPE html>
 
   document.getElementById("metricSelect").addEventListener("change", refreshView);
   document.getElementById("channelSelect").addEventListener("change", () => {
+    updateCharts(getFilteredRecords());
+  });
+  document.getElementById("yMinInput").addEventListener("input", () => {
+    updateCharts(getFilteredRecords());
+  });
+  document.getElementById("yMaxInput").addEventListener("input", () => {
+    updateCharts(getFilteredRecords());
+  });
+  document.getElementById("clearYBtn").addEventListener("click", () => {
+    document.getElementById("yMinInput").value = "";
+    document.getElementById("yMaxInput").value = "";
     updateCharts(getFilteredRecords());
   });
   document.getElementById("showRebootsCb").addEventListener("change", () => {
