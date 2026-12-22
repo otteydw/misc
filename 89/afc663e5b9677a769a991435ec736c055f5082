@@ -1,0 +1,14 @@
+pogo-code-url/pogo-code-url.py
+  h_16148b258796cf 1-31
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "89afc663e5b9677a769a991435ec736c055f5082",
+  "prompts": {},
+  "humans": {
+    "h_16148b258796cf": {
+      "author": "Daniel W. Ottey <dan@bluefrogs.us>"
+    }
+  }
+}
